@@ -452,7 +452,7 @@ Expected: all pass, including =test_field_types.py=, with no warnings.
   reads pydantic 1 field internals. Until Task 4, =uop-core= and
   =uop-client= still call =.dict()=, which works but is deprecated.
 
-* Task 4: Migrate uop-core and uop-client call sites -- uop-core DONE (not yet committed), uop-client open
+* Task 4: Migrate uop-core and uop-client call sites -- uop-core DONE; uop-client DEFERRED (owner: leave it alone for now)
 
 uop-core, 2026-12-29: all 22 =.dict(= calls renamed to =.model_dump(= in
 six source files and three test files, arguments unchanged. The modules
