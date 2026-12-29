@@ -709,6 +709,28 @@ class MetaContext(BaseModel):
         instance.complete()
         return instance
 
+    @classmethod
+    def from_schema(cls, schema: Schema):
+        """
+        Builds a complete context from a schema alone, with no database.
+        The schemas it requires, looked up by name in known_schemas, are
+        loaded first so that superclasses are present.
+        """
+        data = defaultdict(list)
+        seen = set()
+
+        def gather(a_schema: Schema):
+            if a_schema.name in seen:
+                return
+            seen.add(a_schema.name)
+            for required in a_schema.requires_schemas:
+                gather(known_schemas[required])
+            for kind in ["classes", "groups", "tags", "roles", "queries"]:
+                data[kind].extend(item.model_dump() for item in getattr(a_schema, kind))
+
+        gather(schema)
+        return cls.from_data(data)
+
     def gather_schema_changes(self, schema: Schema, changes):
         def insert_if_missing(kind, item):
             """add items of type not in context to changeset

@@ -452,7 +452,15 @@ Expected: all pass, including =test_field_types.py=, with no warnings.
   reads pydantic 1 field internals. Until Task 4, =uop-core= and
   =uop-client= still call =.dict()=, which works but is deprecated.
 
-* Task 4: Migrate uop-core and uop-client call sites
+* Task 4: Migrate uop-core and uop-client call sites -- uop-core DONE (not yet committed), uop-client open
+
+uop-core, 2026-12-29: all 22 =.dict(= calls renamed to =.model_dump(= in
+six source files and three test files, arguments unchanged. The modules
+import with every warning treated as an error, and pyright reports no
+pydantic deprecations in the package. The uop-core tests were not run.
+=res.json()= calls were left alone (HTTP responses, not pydantic).
+
+
 
 *Files:* exactly the lines in the =uop-core= and =uop-client= tables above.
 
@@ -484,6 +492,37 @@ Expected: no output.
 * Task 5: Migrate uop-db-alchemy -- DROPPED
 
 The package is being retired; see the decision above.
+
+* Task 4b: Restore =MetaContext.from_schema= (uop-meta) -- DONE (not yet committed)
+
+Not a pydantic change, but it blocked =test_changeset.py=, the one
+uop-core test that is a real standalone test. Its line 17 calls
+=WorkingContext.from_schema(pkm_schema)=; =from_schema= was removed from
+=MetaContext= and =WorkingContext= in uop-meta commit =42667cc= (2026-02-02).
+
+*Decision (owner, 2026-12-29):* restore =from_schema= on =MetaContext=,
+built on =MetaContext.from_data=. An alternative built on
+=changeset.meta_context_schema_diff= in uop-core was considered; it adds to
+an existing context but needs a changeset and would have forced the test's
+line 17 to change.
+
+*Files:*
+- Modified: =packages/uop-meta/src/uop/meta/schemas/meta.py=
+- Created: =packages/uop-meta/tests/test_from_schema.py= (5 tests)
+
+- [X] =MetaContext.from_schema(schema)= gathers classes, groups, tags,
+  roles and queries as dicts from each schema named in
+  =requires_schemas= (resolved through =known_schemas=, recursively, each
+  schema once) and then from the schema itself, and passes them to
+  =cls.from_data=. =WorkingContext= inherits it and gets a
+  =WorkingContext= back. The schema's own objects are not modified.
+- [X] uop-meta tests: 32 passed with warnings as errors.
+- [X] =packages/uop-core/tests/test_changeset.py=: 8 passed, unchanged.
+- [ ] Commit in the =uop-meta= repository.
+
+Left as is: =changeset.py:423-427= (=meta_context_schema_diff2=) calls
+=context.gather_context_changes=, which does not exist. Nothing calls that
+function.
 
 * Task 6: Verify the whole workspace and update documentation
 
