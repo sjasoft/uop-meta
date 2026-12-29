@@ -12,7 +12,7 @@ from sjasoft.utils.dicts import first_kv, DictObject
 from sjasoft.utils.string import after
 import random
 from functools import partial
-from collections import defaultdict, deque
+from collections import defaultdict
 from copy import deepcopy
 
 make_app_id = lambda: index.make_id(48)
@@ -310,12 +310,11 @@ class MetaClass(NameWithId):
         num_attrs = random.randint(2, 8)
         name = f"Class_{random.randint(1000, 9999)}"
         attributes = super_attributes + [
-            MetaAttribute.random_attribute() for _ in range(num_attrs)
+            MetaAttribute.random_attribute(name) for _ in range(num_attrs)
         ]
         return cls(
             superclass=super_name,
             name=name,
-            attrs=[a.id for a in attributes],
             attributes=attributes,
         )
 
@@ -351,19 +350,16 @@ class MetaClass(NameWithId):
             if getattr(self, key) != other_val:
                 diffs[key] = other_val
 
-        def diff_attrs():
-            if other.attributes:
-                attrs = self.attrs
-                others = {a.name: a.id for a in other.attributes}
-                mine = {a.name: a.id for a in self.attributes}
-                for name, an_id in others.items():
-                    if name not in mine:
-                        if an_id not in attrs:
-                            attrs.append(an_id)
-                if attrs != self.attrs:
-                    diffs["attrs"] = attrs
+        def diff_attributes():
+            # Attributes are identified by name; only additions are reported.
+            mine = {a.name for a in self.attributes}
+            added = [a for a in other.attributes if a.name not in mine]
+            if added:
+                diffs["attributes"] = [
+                    a.model_dump() for a in self.attributes + added
+                ]
 
-        diff_attrs()
+        diff_attributes()
         if_diff("superclass")
         if_diff("short_form")
         if diffs:
@@ -435,7 +431,6 @@ class MetaClass(NameWithId):
                 description=description,
                 class_name=self.name,
             )
-            self.attrs.append(attr.id)
             self.attributes.append(attr)
         return attr
 
@@ -748,31 +743,8 @@ class MetaContext(BaseModel):
         self.expand_class_attributes()
 
     def process_class(self, cls: MetaClass):
-        by_name = self.classes.by_name
-        attr_by_id = self.attributes.by_id
-        c_attrs = deque()
-        if isinstance(cls, dict):
-            print("what the hell is this?")
-        c_attributes = deque()
-        if cls.attributes and not cls.attrs:
-            cls.attrs = [a.id for a in cls.attributes]
-        working = cls
-        processed = set()
-        while working and working.attrs:
-            processed.add(working.name)
-            for a_id in working.attrs[::-1]:
-                if a_id not in c_attrs:
-                    c_attrs.appendleft(a_id)
-                    attr = attr_by_id.get(a_id)
-                    if not attr:
-                        print(f"attribute {a_id} not found for {working.name}")
-                    c_attributes.appendleft(attr_by_id[a_id])
-            if working.superclass and (working.superclass not in by_name):
-                print(f"superclass {working.superclass} not found for {working.name}")
-            working = by_name[working.superclass] if working.superclass else None
-
-        cls.attrs = list(c_attrs)
-        cls.attributes = list(c_attributes)
+        """Give cls its inherited attributes followed by its own."""
+        cls.attributes = self._expanded_class_attributes(cls)
 
     def by_name_id(self, kind):
         return getattr(self, kind)

@@ -250,24 +250,35 @@ second one with the same name would clash when pytest runs from the root.
 - [ ] *Step 3: Commit* in the =uop-meta= repository: "test: characterize
   models before pydantic 2 upgrade".
 
-* Task 1b: Fix the =MetaClass.attrs= bug (uop-meta) -- NEXT
+* Task 1b: Fix the =MetaClass.attrs= bug (uop-meta) -- DONE (not yet committed)
 
-Part of this work. Originally placed before the migration; the migration
-went first at the owner's direction. See "Known bug" above for the history.
+Attributes have no id of their own any more. Within a class they are
+identified by name, and =class_name= records the declaring class.
 
 *Files:*
-- Modify: =packages/uop-meta/src/uop/meta/schemas/meta.py= lines 354-364
-  (=diff_attrs=), 438, and 754-776 (attribute expansion in =MetaContext=)
-- Test: =packages/uop-meta/tests/test_meta_models.py=
+- Modified: =packages/uop-meta/src/uop/meta/schemas/meta.py=
+- Created: =packages/uop-meta/tests/test_class_attributes.py= (7 tests)
 
-- [ ] *Step 1:* Use =graphify callers= on the three enclosing functions to
-  see who depends on them, then agree the intended behaviour of each now
-  that a class holds =attributes= (a list of =MetaAttribute=) and there is
-  no separate id list.
-- [ ] *Step 2:* Write failing tests for that behaviour.
-- [ ] *Step 3:* Rewrite the three places to use =attributes= only.
-- [ ] *Step 4:* Run the uop-meta tests; all pass.
-- [ ] *Step 5:* Commit in the =uop-meta= repository.
+- [X] =MetaClass.random_class=: no longer passes =attrs== or reads
+  =a.id=; its random attributes now carry the new class's name.
+- [X] =MetaClass.get_changes=: reports attributes that =other= has and this
+  class lacks, by name, as =diffs["attributes"]= (the full list as dicts).
+  Additions only, as before.
+- [X] =MetaClass.add_attribute=: no longer appends to =attrs=.
+- [X] =MetaContext.process_class=: now delegates to
+  =_expanded_class_attributes= (inherited attributes first, then own).
+- [X] uop-meta tests: 27 passed with warnings as errors.
+- [ ] Commit in the =uop-meta= repository.
+
+Seen while fixing, not changed:
+- =uop-core= still uses the old id list: =db_interface.py:712= writes
+  =class_spec["attrs"]= and =connect/generic.py:228= reads =cls.attrs=.
+- =MetaClass.add_attribute= on a class with no attributes raises
+  =UnboundLocalError= (the =if self.attributes and ...= guard skips the body).
+- =MetaClass.root()= builds its =id= attribute without =class_name=, so
+  attribute expansion drops it.
+- =MetaContext.class_own_attributes= compares =a.class_name= to the class
+  object rather than its name.
 
 * Task 2: Field introspection helper in uop-meta -- DONE
 
