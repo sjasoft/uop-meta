@@ -587,24 +587,6 @@ class Schema(BaseModel):
         base["queries"] = [q.to_db_dict() for q in self.queries]
         return base
 
-    @classmethod
-    def core_schema(cls):
-        return cls(
-            name="uop_core",
-            classes=[
-                root,
-                sys_class(
-                    "DescribedComponent",
-                    "PersistentObject",
-                    app_attr("createdAt", "epoch"),
-                    app_attr("description", "string"),
-                    description="root of all described content",
-                    abstract=True,
-                ),
-            ],
-        )
-    
-
     @root_validator
     def root_validate(cls, values):
 
