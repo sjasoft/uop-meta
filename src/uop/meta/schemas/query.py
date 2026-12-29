@@ -51,7 +51,7 @@ class ClassComponent(QueryComponent):
 
 class TagsComponent(QueryComponent):
     tag_names: List[str] = Field(..., description="name of tags")
-    application: AssocsRequired = "all"
+    application: AssocsRequired = AssocsRequired.all
 
     def satisfies(self, dbi, obj_ids):
         """
@@ -90,7 +90,7 @@ class TagsComponent(QueryComponent):
 
 class GroupsComponent(QueryComponent):
     grqups: List[str] = Field(...)
-    application: AssocsRequired = "all"
+    application: AssocsRequired = AssocsRequired.all
     include_subgroups: bool = True
 
 

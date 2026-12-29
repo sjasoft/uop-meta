@@ -1,11 +1,12 @@
 from math import dist
 import attr
 from pydantic import BaseModel, PrivateAttr
-from typing import List, Optional, Any, Dict, ClassVar
-from pydantic import Field, root_validator
+from typing import List, Optional, Any, Dict, ClassVar, get_origin
+from pydantic import Field, SerializeAsAny, model_validator
 from uop.meta.oid import oid_sep, make_oid, oid_class
 from uop.meta.attr_info import attribute_types, meta_kinds
 from uop.meta.schemas.enums import AssocsRequired, AttributeOperation
+from uop.meta.schemas.field_types import model_field_types
 from sjasoft.utils import index
 from sjasoft.utils.dicts import first_kv, DictObject
 from sjasoft.utils.string import after
@@ -23,7 +24,7 @@ def legal_chars(s):
 
 get_field = lambda d, f: d.get(f) if isinstance(d, dict) else getattr(d, f, None)
 
-as_dict = lambda d: d if isinstance(d, dict) else d.dict()
+as_dict = lambda d: d if isinstance(d, dict) else d.model_dump()
 as_object = lambda d: d if isinstance(d, BaseModel) else DictObject(d)
 
 
@@ -53,7 +54,7 @@ base_types = {
 
 
 def pydantic_uop_type(pydantic_type, outer_type):
-    if (outer_type != pydantic_type) and str(outer_type).startswith("typing.List"):
+    if (outer_type != pydantic_type) and get_origin(outer_type) is list:
         return "json"
     if isinstance(pydantic_type, str):
         return "str"
@@ -76,11 +77,10 @@ def extract_uop_field_types(model):
     fields = {}
     ignored = getattr(model, "ignored_fields", set())
 
-    for field_name, field_info in model.__fields__.items():
+    for field_name, (field_type, outer_type) in model_field_types(model).items():
         if field_name in ignored:
             continue
-        field_type = field_info.type_
-        uop_type = pydantic_uop_type(field_type, field_info.outer_type_)
+        uop_type = pydantic_uop_type(field_type, outer_type)
         fields[field_name] = uop_type
     return fields
 
@@ -92,12 +92,12 @@ def random_attribute_type():
 
 def as_dict(data):
     if isinstance(data, BaseModel):
-        return data.dict()
+        return data.model_dump()
     return data
 
 
 class OID(BaseModel):
-    class_id: Optional[str]
+    class_id: Optional[str] = None
     sequence: str
 
     @classmethod
@@ -132,16 +132,16 @@ class MetaPermissions(BaseModel):
     modifiable: bool = True
     deletable: bool = True
 
-    @root_validator
-    def adjust_perms(cle, values):
-        values["modifiable"] = values["deletable"] = False
-        if values["sys_defined"]:
-            values["app_defined"] = False
-        elif values["app_defined"]:
-            values["sys_defined"] = False
+    @model_validator(mode="after")
+    def adjust_perms(self):
+        self.modifiable = self.deletable = False
+        if self.sys_defined:
+            self.app_defined = False
+        elif self.app_defined:
+            self.sys_defined = False
         else:
-            values["modifiable"] = values["deletable"] = True
-        return values
+            self.modifiable = self.deletable = True
+        return self
 
 
 class SystemPermissions(MetaPermissions):
@@ -149,7 +149,7 @@ class SystemPermissions(MetaPermissions):
 
 
 class AppPermissions(MetaPermissions):
-    app_defined = True
+    app_defined: bool = True
 
 
 class User(BaseModel):
@@ -226,10 +226,10 @@ class NameWithId(BaseModel):
     permissions: MetaPermissions = Field(default_factory=MetaPermissions)
 
     def to_db_dict(self):
-        return self.dict(exclude=self.ignored_fields)
+        return self.model_dump(exclude=self.ignored_fields)
 
     def without_kind(self):
-        data = self.dict()
+        data = self.model_dump()
         data.pop("kind", None)
         return data
 
@@ -285,13 +285,13 @@ class MetaClass(NameWithId):
 
     superclass: str = Field(default="root", description="name of superclass")
     attributes: List[MetaAttribute] = []
-    short_form: Optional[List[str]]
+    short_form: Optional[List[str]] = None
     instance_collection: str = ""
     is_abstract: bool = False
     mandatory_attributes: List[str] = []
 
     def to_db_dict(self):
-        return self.dict()
+        return self.model_dump()
 
     def uop_types(self):
         return {a.name: a.type for a in self.attributes}
@@ -490,7 +490,7 @@ class QueryComponent(BaseModel):
 
 class MetaQuery(NameWithId):
     kind: ClassVar[str] = "query"
-    query: QueryComponent = None
+    query: Optional[SerializeAsAny[QueryComponent]] = None
 
     @classmethod
     def standard_dict_form(cls, data):
@@ -522,7 +522,7 @@ class MetaQuery(NameWithId):
         return cls(**d)
 
     def to_dict(self):
-        d = self.dict()
+        d = self.model_dump()
         d["query"] = self.query.to_dict()
         return d
 
@@ -573,13 +573,13 @@ class Schema(BaseModel):
     requires_schemas: List[str] = []
 
     def class_schema_dict(self, cls: MetaClass):
-        attributes = [a.dict() for a in cls.attributes]
+        attributes = [a.model_dump() for a in cls.attributes]
         base = cls.to_db_dict()
         base["attributes"] = attributes
         return base
 
     def to_db_dict(self):
-        base = self.dict(exclude_none=True)
+        base = self.model_dump(exclude_none=True)
         base["classes"] = [self.class_schema_dict(c) for c in self.classes]
         base["roles"] = [r.to_db_dict() for r in self.roles]
         base["tags"] = [t.to_db_dict() for t in self.tags]
@@ -587,14 +587,13 @@ class Schema(BaseModel):
         base["queries"] = [q.to_db_dict() for q in self.queries]
         return base
 
-    @root_validator
-    def root_validate(cls, values):
+    @model_validator(mode="after")
+    def root_validate(self):
+        if not self.requires_schemas:
+            if self.name != "uop_core":
+                self.requires_schemas = ["uop_core"]
 
-        if not values["requires_schemas"]:
-            if values["name"] != "uop_core":
-                values["requires_schemas"] = ["uop_core"]
-
-        return values
+        return self
 
 
 class MetaContext(BaseModel):
@@ -685,11 +684,11 @@ class MetaContext(BaseModel):
     def name_to_id(self, kind):
         return self._by_name_id(kind).name_to_id
 
-    def dict(self, *args, **kwargs):
+    def model_dump(self, *args, **kwargs):
         excluded = kwargs.get("exclude") or set()
         excluded.update({"group_children", "class_children"})
         kwargs["exclude"] = excluded
-        return super().dict(*args, **kwargs)
+        return super().model_dump(*args, **kwargs)
 
     def load_objects(self, objects):
         for obj in objects:
@@ -899,7 +898,7 @@ class MetaContext(BaseModel):
         pass
 
 
-NameWithId.update_forward_refs()
+NameWithId.model_rebuild()
 
 
 def contains_deleted_fn(deleted_objects, deleted_classes):
@@ -939,7 +938,7 @@ class Associated(BaseModel):
         return f"{self.assoc_id}:{self.object_id}"
 
     def as_tuple(self):
-        return tuple(self.dict().items())
+        return tuple(self.model_dump().items())
 
     def __eq__(self, other):
         if self.__class__ != other.__class__:
@@ -950,7 +949,7 @@ class Associated(BaseModel):
         return hash(self.as_tuple())
 
     def without_kind(self):
-        data = self.dict()
+        data = self.model_dump()
         data.pop("kind", None)
         return data
 
@@ -959,7 +958,7 @@ class Associated(BaseModel):
 
     def persist(self, dbi):
         if dbi:
-            dbi.meta_insert(self.dict())
+            dbi.meta_insert(self.model_dump())
 
 
 class Related(Associated):
@@ -1029,7 +1028,7 @@ class ClassComponent(QueryComponent):
         return cls(cls_name=name, **rest)
 
     def dict_contents(self):
-        d = self.dict()
+        d = self.model_dump()
         name = d.pop("cls_name")
         return {name: d}
 
@@ -1047,7 +1046,7 @@ def reverse_application(application):
 
 
 class AssociatedComponent(QueryComponent):
-    kind = ""
+    kind: ClassVar[str] = ""
     names: List[str] = Field(..., description="name of association meta bojects")
     application: AssocsRequired = AssocsRequired.all
 
@@ -1088,8 +1087,8 @@ def assoc_component_from_dict(d):
 class AttributeComponent(QueryComponent):
     kind: ClassVar[str] = "attribute"
     attr_name: str = "createdAt"
-    operate: AttributeOperation = ">"
-    value: Any
+    operate: AttributeOperation = AttributeOperation.gt
+    value: Any = None
 
     @classmethod
     def from_dict(cls, d):
@@ -1162,7 +1161,7 @@ class RelatedTo(QueryComponent):
     negated: bool = False
 
     def dict_contents(self):
-        d = self.dict()
+        d = self.model_dump()
         role = d.pop("role")
         return {role: d}
 
@@ -1174,7 +1173,7 @@ class RelatedTo(QueryComponent):
 
 class CompositeQuery(QueryComponent):
     kind: ClassVar[str] = ""
-    components: List[QueryComponent] = []
+    components: List[SerializeAsAny[QueryComponent]] = []
     negated: bool = False
 
     def dict_contents(self):
@@ -1260,7 +1259,7 @@ class WorkingContext(MetaContext):
 
     @classmethod
     def from_metadata(cls, metadata: MetaContext):
-        data = {k: getattr(metadata, k) for k in metadata.dict()}
+        data = {k: getattr(metadata, k) for k in metadata.model_dump()}
         return cls(**data)
 
     def add(self, object: NameWithId):
@@ -1390,10 +1389,10 @@ class Database(BaseModel):
     id: str = Field(
         default_factory=lambda: str(make_oid("")), description="primary id "
     )
-    name: Optional[str]
+    name: Optional[str] = None
     tenancy: str
-    host: Optional[str]
-    port: Optional[int]
+    host: Optional[str] = None
+    port: Optional[int] = None
     args: dict = {}
 
 

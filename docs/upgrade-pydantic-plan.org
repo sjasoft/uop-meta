@@ -1,0 +1,541 @@
+#+TITLE: Pydantic 2 Upgrade Implementation Plan
+#+DATE: 2026-12-29
+#+STARTUP: showall
+
+#+begin_quote
+*For agentic workers:* REQUIRED SUB-SKILL: use superpowers:subagent-driven-development
+(recommended) or superpowers:executing-plans to implement this plan task by task.
+Steps use checkbox (=- [ ]=) syntax for tracking.
+#+end_quote
+
+*Goal:* Move =uop-meta= and every other package that touches pydantic from
+pydantic 1.10.7 to the latest pydantic 2 (2.14.4 on 2026-12-29), with no
+pydantic 1 API left in the code and no change in model behaviour except the
+ones listed under "Accepted behaviour changes".
+
+*Architecture:* =uop-meta= owns all pydantic models, so it is migrated first,
+behind characterization tests written and passing on 1.10.7 before anything
+changes. The other packages only call model methods or introspect model
+fields; they are migrated afterwards against the new =uop-meta=. Field
+introspection, which both =uop-meta= and =uop-db-alchemy= do with pydantic 1
+internals, moves into one helper module in =uop-meta= that both use.
+
+*Tech stack:* Python 3.12, pydantic 2.14, uv workspace, pytest, pyright
+1.1.408 (global npm install), graphify for code navigation.
+
+*Spec:* there is no separate spec. The request was: upgrade to the latest
+pydantic, update everything in =uop-meta= and everything that uses pydantic in
+the other packages, and record what must change in the other packages. The
+section "What must change, package by package" is that record.
+
+* Global constraints
+
+- Target dependency string, used verbatim everywhere: =pydantic>=2.14,<3=.
+- No =pydantic.v1= compatibility imports and no deprecated v1 names
+  (=.dict()=, =.json()=, =.copy()=, =.parse_obj()=, =__fields__=,
+  =root_validator=, =validator=, =update_forward_refs=, =class Config=).
+- Stored data shapes must not change: every =model_dump()= must return the
+  same keys and values that =.dict()= returns today for the same model.
+- Each package under =packages/= is its own git repository with its own
+  =origin= (for example =github.com/sjasoft/uop-meta=). This is deliberate.
+  Commit in the
+  repository that owns the files. The workspace repository only tracks the
+  root =pyproject.toml=, =CLAUDE.md= and =.gitignore=.
+- Commit directly to =main= in each repository. Do not push unless asked.
+- Use graphify before grep or file reads for code questions (=graphify def=,
+  =callers=, =outline=, =importers=), and run =graphify update .= after code
+  changes. Note that =graphify importers= misses cross-package imports in
+  this workspace; use pyright or an exact-text search for those.
+- Scope is pydantic only. Other packages' existing test suites are not part
+  of this plan; they are looked at separately, when asked.
+- One step at a time: finish and confirm a task before starting the next.
+
+* Starting state (measured 2026-12-29)
+
+** Where pydantic is declared
+
+| Package        | File                                    | Today              |
+|----------------+-----------------------------------------+--------------------|
+| uop-meta       | =packages/uop-meta/pyproject.toml=       | =pydantic==1.10.7= |
+| uop-db-alchemy | =packages/uop-db-alchemy/pyproject.toml= | =pydantic==1.10.7= |
+| uop-sql-base   | =packages/uop-sql-base/pyproject.toml=   | =pydantic= (no pin) |
+
+No other package in =uv.lock= depends on pydantic, so nothing blocks 2.14.4.
+Six packages also carry their own =uv.lock= (=sjasoft-utils=, =sjasoft-web=,
+=uop-core=, =uop-db-alchemy=, =uop-db-mongo=, =uop-meta=).
+
+** What breaks under pydantic 2
+
+Checked by running pyright against a scratch environment with pydantic 2 and
+by importing the modules there.
+
+- =import uop.meta.schemas.meta= fails immediately: =@root_validator= without
+  =skip_on_failure= is a =PydanticUserError=. Everything that imports
+  =uop-meta= fails with it.
+- Pyright reports 39 new diagnostics, 32 of them deprecations: =dict= (28),
+  =root_validator= (3), =update_forward_refs= (1). They are in =meta.py= (24),
+  =uop-core= (13, one of them in a test) and =schema_store.py= (2).
+- Pyright cannot see calls on untyped values. An exact-text search finds the
+  rest; all are listed per package below.
+
+** uop-meta has no tests
+
+There is nothing in =uop-meta= to show whether a model still behaves the
+same after the upgrade. Task 1 writes characterization tests on 1.10.7
+first.
+
+** Known bug: =MetaClass.attrs= (fixed in Task 1b)
+
+=MetaClass= used to hold =attrs=, a list of attribute ids, when attributes
+were persisted separately. It now holds =attributes=, a list of
+=MetaAttribute=, and the =attrs= field is gone, but =meta.py= still reads
+and assigns =cls.attrs= (lines 356-364, 438, 758-775). The read raises
+=AttributeError= on 1.10.7 and on pydantic 2 alike.
+
+* Accepted behaviour changes
+
+These follow from pydantic 2 and are accepted, not worked around. Each is
+pinned by a test so the change is deliberate.
+
+1. *Numbers are no longer coerced to strings.* =User(name=5)= gives
+   =name == "5"= today and raises =ValidationError= on pydantic 2.
+2. *Model instances are no longer copied on validation.* Today
+   =Schema(name="s", classes=[c]).classes[0] is c= is false; on pydantic 2 it
+   is true, so mutating a model after passing it to another model is visible
+   in both places.
+
+If either turns out to matter, the fix is one line of model config
+(=coerce_numbers_to_str=True= for the first). Do not add it speculatively.
+
+* What must change, package by package
+
+** uop-meta (all models live here)
+
+| File                                    | Change                                                                 |
+|-----------------------------------------+------------------------------------------------------------------------|
+| =pyproject.toml=                         | =pydantic==1.10.7= to =pydantic>=2.14,<3=                              |
+| =src/uop/meta/schemas/base.py=           | =class Config= to =model_config = ConfigDict(use_enum_values=True)=    |
+| =src/uop/meta/schemas/meta.py=           | validators, optional defaults, annotations, serialization, introspection (Tasks 2-4) |
+| =src/uop/meta/schemas/schema_store.py=   | =schema.dict()= to =schema.model_dump()= at lines 29 and 37             |
+| =src/uop/meta/schemas/query.py=          | none; it already imports cleanly on pydantic 2                          |
+| =src/uop/meta/schemas/field_types.py=    | new: field introspection helper (Task 2)                                |
+| =tests/=                                 | new: characterization tests (Task 1)                                    |
+| =uv.lock=                                | regenerate                                                              |
+
+** uop-core (no pydantic dependency of its own; uses uop-meta models)
+
+No =pyproject.toml= change. Replace =.dict(= with =.model_dump(=, keeping the
+arguments, at:
+
+| File                                       | Lines                   |
+|--------------------------------------------+-------------------------|
+| =src/uop/core/database.py=                  | 57, 275, 280, 436, 702  |
+| =src/uop/core/async_database.py=            | 124, 284, 288, 291      |
+| =src/uop/core/db_interface.py=              | 33, 613                 |
+| =src/uop/core/changeset.py=                 | 78, 79, 404             |
+| =src/uop/core/services.py=                  | 86                      |
+| =src/uop/core/plugin_testing/harness.py=    | 71, 182, 321            |
+| =tests/test_changeset.py=                   | 178                     |
+| =tests/test_async_db_interface.py=          | 160                     |
+| =tests/test_schemas.py=                     | 23, 26                  |
+
+Leave alone: =res.json()= in =connect/web.py= and =tests/web_client.py= (that
+is the HTTP response, not pydantic), and =metacontext().__dict__= in
+=connect/uop_connect.py:64= (still holds only the fields on pydantic 2).
+=uop-core/uv.lock= must be regenerated.
+
+** uop-db-alchemy
+
+| File                               | Change                                                                  |
+|------------------------------------+-------------------------------------------------------------------------|
+| =pyproject.toml=                    | =pydantic==1.10.7= to =pydantic>=2.14,<3=                               |
+| =src/uop/db/alchemy/adaptor.py:57=  | =column_type=: replace =outer._name == "List"/"Dict"= with =typing.get_origin= |
+| =src/uop/db/alchemy/adaptor.py:82=  | =extract_model_fields=: use =model_field_types= from uop-meta instead of =__fields__=, =type_=, =outer_type_= |
+| =src/uop/db/alchemy/adaptor.py:94=  | =cls.dict()= to =cls.model_dump()=                                      |
+| =tests/test_field_extraction.py=    | new                                                                     |
+| =uv.lock=                           | regenerate                                                              |
+
+** uop-sql-base
+
+=pyproject.toml=: =pydantic= to =pydantic>=2.14,<3=. No code change:
+=adaptor.py:39= and =async_adaptor.py:127= only call =issubclass(schema,
+BaseModel)=, which is unchanged.
+
+** uop-client
+
+=src/uop/client/tests/test_client.py:175=: =v.dict()= to =v.model_dump()=.
+
+** Packages with nothing to change
+
+=sjasoft-utils=, =sjasoft-web=, =uop-db-mongo=, =uop-db-postgres=,
+=uop-db-sqlite=, =uop-db-neo4j=, =uop-sql-postgres=, =uop-sql-mariadb=,
+=uop-sql-sqlite=. None imports pydantic or calls a model method by its v1
+name. Task 6 re-checks this mechanically.
+
+** Workspace root
+
+- =uv.lock=: regenerate with =uv lock --upgrade-package pydantic=.
+- =CLAUDE.md:200=: "Pydantic 1.10.7" to "Pydantic 2 (>=2.14)".
+
+* Review focus
+
+Inputs the request implies but that are easy to miss. Each has a test in the
+task named.
+
+1. A subclass query component inside a base-typed field (=AndQuery.components=,
+   =MetaQuery.query=) must keep its own fields when dumped. Pydantic 2 drops
+   them by default. Task 3.
+2. A model built without its optional fields (=OID.meta()=,
+   =MetaClass(name="X")=, =Database(tenancy="t")=, =AttributeComponent()=)
+   must still construct with those fields =None=. Pydantic 2 makes
+   =Optional[X]= without a default required. Task 3.
+3. =MetaContext.model_dump()= must still leave out =group_children= and
+   =class_children=, as the =dict()= override does today. Task 3.
+4. Field type extraction for =Optional[List[str]]=, =Dict[str, str]= and
+   nested models must give the same UOP and SQL column types as today. Task 2
+   and Task 5.
+5. Passing a number where a string field is expected now fails. Task 3.
+
+* Task 1: Characterization tests for uop-meta (on pydantic 1.10.7) -- DONE
+
+uop-meta only. No other package is tested at this stage.
+
+*Files:*
+- Created: =packages/uop-meta/tests/test_meta_models.py= (16 tests)
+
+No =tests/__init__.py=: other packages already have a =tests= package and a
+second one with the same name would clash when pytest runs from the root.
+
+- [X] *Step 1: Write =test_meta_models.py=.* It pins, as observed on 1.10.7:
+  the =MetaPermissions= rules and its two subclasses; optional fields
+  defaulting to =None= (=OID.class_id=, =MetaClass.short_form=,
+  =Database.name/host/port=, =MetaQuery.query=, =AttributeComponent.value=);
+  =MetaClass= dump keys; unknown keywords ignored; =Schema.requires_schemas=;
+  subclass query components keeping their fields when dumped; =kind= being
+  class-level, not a field; =MetaContext= dumps excluding the children maps;
+  equality and hashing; and =extract_uop_field_types= for =MetaClass=,
+  =Related= and =Tenant=. Models are dumped through =m.as_dict= so the tests
+  do not depend on the pydantic version.
+- [X] *Step 2: Run on 1.10.7.*
+  Run: =.venv/bin/python -m pytest packages/uop-meta/tests -q -p no:cacheprovider=
+  Result: 16 passed.
+- [ ] *Step 3: Commit* in the =uop-meta= repository: "test: characterize
+  models before pydantic 2 upgrade".
+
+* Task 1b: Fix the =MetaClass.attrs= bug (uop-meta) -- NEXT
+
+Part of this work. Originally placed before the migration; the migration
+went first at the owner's direction. See "Known bug" above for the history.
+
+*Files:*
+- Modify: =packages/uop-meta/src/uop/meta/schemas/meta.py= lines 354-364
+  (=diff_attrs=), 438, and 754-776 (attribute expansion in =MetaContext=)
+- Test: =packages/uop-meta/tests/test_meta_models.py=
+
+- [ ] *Step 1:* Use =graphify callers= on the three enclosing functions to
+  see who depends on them, then agree the intended behaviour of each now
+  that a class holds =attributes= (a list of =MetaAttribute=) and there is
+  no separate id list.
+- [ ] *Step 2:* Write failing tests for that behaviour.
+- [ ] *Step 3:* Rewrite the three places to use =attributes= only.
+- [ ] *Step 4:* Run the uop-meta tests; all pass.
+- [ ] *Step 5:* Commit in the =uop-meta= repository.
+
+* Task 2: Field introspection helper in uop-meta -- DONE
+
+Still on 1.10.7 until Task 3. The helper is written for pydantic 2 only, so
+its tests are added here and first run in Task 3.
+
+*Files:*
+- Create: =packages/uop-meta/src/uop/meta/schemas/field_types.py=
+- Create: =packages/uop-meta/tests/test_field_types.py=
+
+*Interfaces:*
+- Produces:
+  - =unwrap_annotation(annotation: Any) -> tuple[Any, Any]= returning
+    =(inner, outer)=. =outer= is the annotation with =Optional= removed.
+    =inner= is the last type argument when =outer= is a =list=, =set=,
+    =tuple= or =dict= generic, otherwise =outer=. This reproduces pydantic 1's
+    =type_= and =outer_type_=.
+  - =model_field_types(model: type[BaseModel]) -> dict[str, tuple[Any, Any]]=,
+    built from =model.model_fields[name].annotation=, in field order.
+
+- [X] *Step 1: Write the tests.*
+
+#+begin_src python
+from typing import Dict, List, Optional
+from uop.meta.schemas.field_types import unwrap_annotation, model_field_types
+from uop.meta.schemas import meta as m
+
+def test_unwrap():
+    assert unwrap_annotation(str) == (str, str)
+    assert unwrap_annotation(Optional[str]) == (str, str)
+    assert unwrap_annotation(List[str]) == (str, List[str])
+    assert unwrap_annotation(Optional[List[str]]) == (str, List[str])
+    assert unwrap_annotation(Dict[str, int]) == (int, Dict[str, int])
+    assert unwrap_annotation(dict) == (dict, dict)
+
+def test_model_field_types():
+    t = model_field_types(m.MetaClass)
+    assert t["short_form"] == (str, List[str])
+    assert t["permissions"] == (m.MetaPermissions, m.MetaPermissions)
+    assert "kind" not in t
+#+end_src
+
+- [X] *Step 2: Implement the two functions* with =typing.get_origin= and
+  =typing.get_args=; treat =types.UnionType= (=X | None=) like =Optional=.
+- [X] *Step 3:* Do not run or commit yet; this file imports under pydantic 2
+  only. It is committed with Task 3.
+
+* Task 3: Migrate uop-meta to pydantic 2 -- DONE (not yet committed)
+
+*Files:*
+- Modify: =packages/uop-meta/pyproject.toml=
+- Modify: =packages/uop-meta/src/uop/meta/schemas/base.py=
+- Modify: =packages/uop-meta/src/uop/meta/schemas/meta.py=
+- Modify: =packages/uop-meta/src/uop/meta/schemas/schema_store.py:29,37=
+- Modify: =packages/uop-db-alchemy/pyproject.toml=, =packages/uop-sql-base/pyproject.toml=
+  (the workspace resolves one pydantic for everyone, so all three move together)
+- Test: =packages/uop-meta/tests/=
+
+*Interfaces:*
+- Consumes: =model_field_types= from Task 2.
+- Produces: models with unchanged class and field names; =m.as_dict(x)=
+  still returns a plain dict; =MetaContext.model_dump()= replaces the
+  =MetaContext.dict()= override.
+
+- [X] *Step 1: Change the three dependency strings* to =pydantic>=2.14,<3=
+  and relock from the workspace root:
+
+#+begin_src bash
+uv lock --upgrade-package pydantic && uv sync
+.venv/bin/python -c "import pydantic; print(pydantic.VERSION)"
+#+end_src
+
+Expected: a 2.14.x version.
+
+- [X] *Step 2: Run the characterization tests and watch them fail.*
+
+Run: =.venv/bin/python -m pytest packages/uop-meta/tests -q -p no:cacheprovider=
+Expected: collection error, =PydanticUserError= about =@root_validator=.
+
+- [X] *Step 3: =base.py=.* Replace the inner =class Config= with
+  =model_config = ConfigDict(use_enum_values=True)=.
+
+- [X] *Step 4: Validators in =meta.py=.* Replace both =@root_validator=
+  functions with =@model_validator(mode="after")= methods that take =self=,
+  set the same attributes and return =self=:
+  - =MetaPermissions.adjust_perms= (line 135): same rules as today.
+  - =Schema.root_validate= (line 590): same rule as today.
+
+- [X] *Step 5: Optional fields get an explicit === None= default.*
+
+| Line | Field                              |
+|------+------------------------------------|
+|  100 | =OID.class_id=                      |
+|  288 | =MetaClass.short_form=              |
+| 1092 | =AttributeComponent.value=          |
+| 1393 | =Database.name=                     |
+| 1395 | =Database.host=                     |
+| 1396 | =Database.port=                     |
+
+Also line 493: =query: QueryComponent = None= becomes
+=query: Optional[SerializeAsAny[QueryComponent]] = None=.
+
+- [X] *Step 6: Annotate the two un-annotated overrides.* Pydantic 2 rejects a
+  field overridden without an annotation.
+  - Line 152, =AppPermissions=: =app_defined: bool = True=
+  - Line 1050, =AssociatedComponent=: =kind: ClassVar[str] = ""=
+
+- [X] *Step 7: Keep subclass fields when dumping.* Line 1177,
+  =CompositeQuery.components=, becomes
+  =List[SerializeAsAny[QueryComponent]] = []=. Import =SerializeAsAny= from
+  =pydantic=.
+
+- [X] *Step 8: Rename the serialization calls in =meta.py=.* Every
+  =.dict(...)= call on a model becomes =.model_dump(...)= with the same
+  arguments: lines 26, 95, 229, 232, 294, 525, 576, 582, 942, 953, 962, 1032,
+  1165. Line 1263 becomes
+  ={k: getattr(metadata, k) for k in type(metadata).model_fields}=.
+  The =MetaContext.dict= override (lines 688-692) is renamed =model_dump= and
+  calls =super().model_dump(*args, **kwargs)=; its exclusion logic is
+  unchanged.
+
+- [X] *Step 9: Introspection.* In =extract_uop_field_types= (line 75) iterate
+  =model_field_types(model).items()= and pass =(inner, outer)= to
+  =pydantic_uop_type=. In =pydantic_uop_type= (line 55) replace the
+  =str(outer_type).startswith("typing.List")= test with
+  =get_origin(outer_type) is list=. Change nothing else in that function, so
+  a =Dict[str, str]= field keeps mapping the way the golden test records.
+
+- [X] *Step 10:* Line 902, =NameWithId.update_forward_refs()=, becomes
+  =NameWithId.model_rebuild()=.
+
+- [X] *Step 11: =schema_store.py=* lines 29 and 37: =schema.model_dump()=.
+
+- [X] *Step 12: Add the tests for the accepted behaviour changes* to
+  =test_meta_models.py=:
+
+#+begin_src python
+import pytest
+from pydantic import ValidationError
+
+def test_numbers_are_not_coerced_to_str():
+    with pytest.raises(ValidationError):
+        m.User(name=5)
+
+def test_nested_models_are_shared_not_copied():
+    c = m.MetaClass(name="X")
+    assert m.Schema(name="s", classes=[c]).classes[0] is c
+#+end_src
+
+- [X] *Step 13: Run with pydantic deprecations as errors.*
+
+Run: =.venv/bin/python -W error::pydantic.warnings.PydanticDeprecatedSince20 -m pytest packages/uop-meta/tests -q -p no:cacheprovider=
+Expected: all pass, including =test_field_types.py=, with no warnings.
+
+- [ ] *Step 14: Commit* in the =uop-meta= repository ("feat: migrate models
+  to pydantic 2"), and commit the one-line =pyproject.toml= changes in the
+  =uop-db-alchemy= and =uop-sql-base= repositories.
+
+** Task 3 outcome (2026-12-29)
+
+- pydantic 2.14.4 installed; =uop-meta= tests: 20 passed with every warning
+  treated as an error; all =uop-meta= schema modules import the same way.
+- Two things beyond the listed steps: the string defaults for enum fields
+  (=AttributeComponent.operate= in =meta.py=, =application= twice in
+  =query.py=) became enum members, because pydantic 2 warns when dumping a
+  string where an enum is declared. The values compare equal to before.
+- =uop-sql-base= was left as =pydantic= (unpinned); it resolves to 2.14.4
+  already. Its string is tidied in its own step.
+- The commit steps (Task 1 Step 3, Task 3 Step 14) are still open.
+- Until Task 5, =uop-db-alchemy='s =extract_model_fields= does not work: it
+  reads pydantic 1 field internals. Until Task 4, =uop-core= and
+  =uop-client= still call =.dict()=, which works but is deprecated.
+
+* Task 4: Migrate uop-core and uop-client call sites
+
+*Files:* exactly the lines in the =uop-core= and =uop-client= tables above.
+
+*Interfaces:*
+- Consumes: =model_dump()= on =uop-meta= models, including the
+  =MetaContext.model_dump= override.
+
+- [ ] *Step 1: Show the deprecations before the change.*
+
+Run: =.venv/bin/python -W error::pydantic.warnings.PydanticDeprecatedSince20 -c "import uop.core.db_interface, uop.core.changeset, uop.core.services"=
+Expected: imports succeed (the calls are inside functions); this proves the
+modules load on pydantic 2 before editing.
+
+- [ ] *Step 2: Replace =.dict(= with =.model_dump(=* at every listed line,
+  keeping arguments such as =exclude_none=True=. Do not touch =res.json()=.
+
+- [ ] *Step 3: Confirm nothing is left.* From the workspace root:
+
+#+begin_src bash
+grep -rnE '\.dict\(|\.parse_obj\(|__fields__|update_forward_refs|root_validator' \
+  --include='*.py' packages | grep -v '/.venv/'
+#+end_src
+
+Expected: no output.
+
+- [ ] *Step 4: Commit* in the =uop-core= repository and in the =uop-client=
+  repository: "refactor: use pydantic 2 model_dump".
+
+* Task 5: Migrate uop-db-alchemy
+
+*Files:*
+- Modify: =packages/uop-db-alchemy/src/uop/db/alchemy/adaptor.py:57-95=
+- Test: =packages/uop-db-alchemy/tests/test_field_extraction.py=
+
+*Interfaces:*
+- Consumes: =model_field_types(model) -> dict[str, tuple[inner, outer]]=
+  from =uop.meta.schemas.field_types=.
+
+- [ ] *Step 0: Write =tests/test_field_extraction.py=* before changing the
+  code, and run it on the old code first if uop-db-alchemy is still on
+  1.10.7 at that point:
+
+#+begin_src python
+from sqlalchemy import JSON, Boolean, String
+from uop.db.alchemy.adaptor import extract_model_fields
+from uop.meta.schemas import meta as m
+
+def test_metaclass_columns():
+    f = extract_model_fields(m.MetaClass)
+    assert f["id"] is String and f["is_abstract"] is Boolean
+    assert f["permissions"] is JSON and f["attributes"] is JSON
+    assert f["short_form"] is JSON
+    assert "kind" not in f
+
+def test_dict_field_is_json():
+    assert extract_model_fields(m.Tenant)["base_collections"] is JSON
+#+end_src
+
+- [ ] *Step 1: Run the test and watch it fail.*
+
+Run: =.venv/bin/python -m pytest packages/uop-db-alchemy/tests -q -p no:cacheprovider=
+Expected: FAIL; =FieldInfo= has no attribute =type_=.
+
+- [ ] *Step 2: =extract_model_fields=* iterates =model_field_types(model)=,
+  still skips ="kind"=, and passes =(inner, outer)= to =column_type=.
+- [ ] *Step 3: =column_type=* replaces =outer._name == "List"= and
+  =outer._name == "Dict"= with =get_origin(outer) in (list, dict)=. A bare
+  =dict= or =list= annotation has no origin and already falls through to
+  =JSON= at the end of the function; keep that.
+- [ ] *Step 4:* Line 94: =cls.model_dump()=.
+- [ ] *Step 5: Run the test.* Expected: 2 passed.
+- [ ] *Step 6: Commit* in the =uop-db-alchemy= repository: "feat: pydantic 2
+  field introspection".
+
+* Task 6: Verify the whole workspace and update documentation
+
+*Files:*
+- Modify: =CLAUDE.md:200=
+- Modify: per-package =uv.lock= in =uop-meta=, =uop-core=, =uop-db-alchemy=
+
+- [ ] *Step 1: Pyright shows no pydantic deprecations.*
+
+#+begin_src bash
+cat > /tmp/pyrightconfig.json <<EOF
+{"extraPaths": [$(ls -d "$PWD"/packages/*/src | sed 's/.*/"&"/' | paste -sd,)],
+ "typeCheckingMode": "basic", "reportDeprecated": "warning",
+ "reportMissingImports": "none", "reportMissingModuleSource": "none"}
+EOF
+mkdir -p /tmp/prcfg && mv /tmp/pyrightconfig.json /tmp/prcfg/
+pyright -p /tmp/prcfg --pythonpath "$PWD/.venv/bin/python" \
+  packages/*/src packages/*/tests | grep -i deprecated
+#+end_src
+
+Expected: no output.
+
+- [ ] *Step 2: Every package imports with deprecations as errors.*
+
+#+begin_src bash
+for mod in uop.meta.schemas.meta uop.meta.schemas.predefined uop.meta.schemas.query \
+           uop.core.db_interface uop.core.database uop.core.async_database \
+           uop.db.alchemy.adaptor uop.sql.base.adaptor uop.sql.base.async_adaptor; do
+  .venv/bin/python -W error::pydantic.warnings.PydanticDeprecatedSince20 \
+    -c "import $mod" || echo "FAILED $mod"
+done
+#+end_src
+
+Expected: no "FAILED" lines.
+
+- [ ] *Step 3: Regenerate the per-package lockfiles.* In each of
+  =packages/uop-meta=, =packages/uop-core=, =packages/uop-db-alchemy= run
+  =uv lock --upgrade-package pydantic=.
+- [ ] *Step 4: =CLAUDE.md= line 200* becomes
+  =- Schema validation: Pydantic 2 (>=2.14)=.
+- [ ] *Step 5:* Run =graphify update .= from the workspace root.
+- [ ] *Step 6: Commit* the lockfiles in their package repositories and
+  =CLAUDE.md= in the workspace repository.
+
+* Not verified by this plan
+
+- Behaviour against live MongoDB, PostgreSQL, MariaDB and Neo4j, and the
+  other packages' own test suites. This plan checks the upgrade through the
+  model tests, imports and static analysis only.
+- Data already stored by pydantic 1 code is read back as plain dicts and
+  re-validated. The dict shapes do not change, but a stored number in a
+  string field would now be rejected (accepted change 1).
