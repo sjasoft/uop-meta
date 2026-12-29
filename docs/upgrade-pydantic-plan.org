@@ -107,6 +107,34 @@ pinned by a test so the change is deliberate.
 If either turns out to matter, the fix is one line of model config
 (=coerce_numbers_to_str=True= for the first). Do not add it speculatively.
 
+* Decision 2026-12-29: only uop-meta depends on pydantic directly
+
+=uop-db-alchemy= and =uop-sql-base= no longer declare or import pydantic.
+They import =BaseModel= from =uop.meta.schemas.meta= (as =uop-core= already
+does) and use it only for type checks. Done, uncommitted in those two
+repositories:
+
+- =uop-db-alchemy/pyproject.toml=: dependency =pydantic...= replaced by =uop-meta=
+- =uop-db-alchemy/src/uop/db/alchemy/adaptor.py:4=: import changed
+- =uop-sql-base/pyproject.toml=: =pydantic= removed (=uop-meta= was already listed)
+- =uop-sql-base/src/uop/sql/base/adaptor.py:5=, =async_adaptor.py:5=: import changed
+
+Where the sections below still say to set =pydantic>=2.14,<3= in those two
+packages, this decision replaces that. =uop-db-alchemy= still needs its
+field-introspection change (Task 5).
+
+* Decision 2026-12-29: the alchemy-based packages are removed
+
+SQLAlchemy adaptors are no longer supported in uop-workspace.
+=uop-db-alchemy= and the two packages built on it, =uop-db-sqlite= and
+=uop-db-postgres=, were removed from the workspace on 2026-12-29 (root
+=pyproject.toml=, =CLAUDE.md= and the directories). =uop-db-mongo= and
+=uop-db-neo4j= stay; they do not use alchemy. Task 5 is dropped, and every
+mention of the three removed packages below is historical.
+
+Still to deal with: =uop-client='s =test_client.py:6= and
+=test_pkm_connect.py:3= import =uop.db.sqlite=, which no longer exists.
+
 * What must change, package by package
 
 ** uop-meta (all models live here)
@@ -442,51 +470,9 @@ Expected: no output.
 - [ ] *Step 4: Commit* in the =uop-core= repository and in the =uop-client=
   repository: "refactor: use pydantic 2 model_dump".
 
-* Task 5: Migrate uop-db-alchemy
+* Task 5: Migrate uop-db-alchemy -- DROPPED
 
-*Files:*
-- Modify: =packages/uop-db-alchemy/src/uop/db/alchemy/adaptor.py:57-95=
-- Test: =packages/uop-db-alchemy/tests/test_field_extraction.py=
-
-*Interfaces:*
-- Consumes: =model_field_types(model) -> dict[str, tuple[inner, outer]]=
-  from =uop.meta.schemas.field_types=.
-
-- [ ] *Step 0: Write =tests/test_field_extraction.py=* before changing the
-  code, and run it on the old code first if uop-db-alchemy is still on
-  1.10.7 at that point:
-
-#+begin_src python
-from sqlalchemy import JSON, Boolean, String
-from uop.db.alchemy.adaptor import extract_model_fields
-from uop.meta.schemas import meta as m
-
-def test_metaclass_columns():
-    f = extract_model_fields(m.MetaClass)
-    assert f["id"] is String and f["is_abstract"] is Boolean
-    assert f["permissions"] is JSON and f["attributes"] is JSON
-    assert f["short_form"] is JSON
-    assert "kind" not in f
-
-def test_dict_field_is_json():
-    assert extract_model_fields(m.Tenant)["base_collections"] is JSON
-#+end_src
-
-- [ ] *Step 1: Run the test and watch it fail.*
-
-Run: =.venv/bin/python -m pytest packages/uop-db-alchemy/tests -q -p no:cacheprovider=
-Expected: FAIL; =FieldInfo= has no attribute =type_=.
-
-- [ ] *Step 2: =extract_model_fields=* iterates =model_field_types(model)=,
-  still skips ="kind"=, and passes =(inner, outer)= to =column_type=.
-- [ ] *Step 3: =column_type=* replaces =outer._name == "List"= and
-  =outer._name == "Dict"= with =get_origin(outer) in (list, dict)=. A bare
-  =dict= or =list= annotation has no origin and already falls through to
-  =JSON= at the end of the function; keep that.
-- [ ] *Step 4:* Line 94: =cls.model_dump()=.
-- [ ] *Step 5: Run the test.* Expected: 2 passed.
-- [ ] *Step 6: Commit* in the =uop-db-alchemy= repository: "feat: pydantic 2
-  field introspection".
+The package is being retired; see the decision above.
 
 * Task 6: Verify the whole workspace and update documentation
 
